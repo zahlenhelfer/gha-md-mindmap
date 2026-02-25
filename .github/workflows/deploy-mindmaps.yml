@@ -1,0 +1,164 @@
+name: Build and Deploy Mindmaps
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'mindmap/**'
+      - '.github/workflows/deploy-mindmaps.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install markmap-cli
+        run: npm install -g markmap-cli
+
+      - name: Convert markdown files to HTML
+        run: |
+          mkdir -p dist
+          shopt -s nullglob
+          for f in mindmap/*.md; do
+            filename=$(basename "$f" .md)
+            echo "Converting: $f -> dist/${filename}.html"
+            markmap "$f" --no-open --offline -o "dist/${filename}.html"
+          done
+
+      - name: Generate index page
+        run: |
+          cat > dist/index.html << 'HTMLEOF'
+          <!DOCTYPE html>
+          <html lang="en">
+          <head>
+            <meta charset="UTF-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1.0">
+            <title>Mindmaps</title>
+            <style>
+              *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+              body {
+                font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+                background: #0f172a;
+                color: #e2e8f0;
+                min-height: 100vh;
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                padding: 3rem 1rem;
+              }
+              h1 {
+                font-size: 2rem;
+                font-weight: 700;
+                margin-bottom: 0.5rem;
+                background: linear-gradient(135deg, #38bdf8, #818cf8);
+                -webkit-background-clip: text;
+                -webkit-text-fill-color: transparent;
+                background-clip: text;
+              }
+              .subtitle {
+                color: #64748b;
+                margin-bottom: 2.5rem;
+                font-size: 0.95rem;
+              }
+              .grid {
+                display: grid;
+                grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+                gap: 1rem;
+                width: 100%;
+                max-width: 900px;
+              }
+              a {
+                display: flex;
+                align-items: center;
+                gap: 0.75rem;
+                padding: 1rem 1.25rem;
+                background: #1e293b;
+                border: 1px solid #334155;
+                border-radius: 10px;
+                color: #cbd5e1;
+                text-decoration: none;
+                font-size: 0.95rem;
+                transition: border-color 0.2s, background 0.2s, color 0.2s;
+              }
+              a:hover {
+                border-color: #38bdf8;
+                background: #1e3a4f;
+                color: #f1f5f9;
+              }
+              a::before {
+                content: '🧠';
+                font-size: 1.2rem;
+                flex-shrink: 0;
+              }
+              .empty {
+                color: #475569;
+                font-size: 0.9rem;
+              }
+            </style>
+          </head>
+          <body>
+            <h1>Mindmaps</h1>
+            <p class="subtitle">Click a mindmap to open the interactive visualization</p>
+            <div class="grid" id="list"></div>
+            <script>
+              const files = MINDMAP_FILES_PLACEHOLDER;
+              const grid = document.getElementById('list');
+              if (files.length === 0) {
+                grid.innerHTML = '<p class="empty">No mindmaps found.</p>';
+              } else {
+                files.forEach(f => {
+                  const a = document.createElement('a');
+                  a.href = f + '.html';
+                  a.textContent = f.replace(/-/g, ' ').replace(/_/g, ' ');
+                  grid.appendChild(a);
+                });
+              }
+            </script>
+          </body>
+          </html>
+          HTMLEOF
+
+          # Collect mindmap names and inject into the index
+          names=()
+          shopt -s nullglob
+          for f in dist/*.html; do
+            filename=$(basename "$f" .html)
+            if [ "$filename" != "index" ]; then
+              names+=("\"$filename\"")
+            fi
+          done
+          joined=$(IFS=,; echo "${names[*]}")
+          sed -i "s|MINDMAP_FILES_PLACEHOLDER|[${joined}]|" dist/index.html
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
